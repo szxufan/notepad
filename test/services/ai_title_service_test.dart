@@ -98,6 +98,93 @@ void main() {
       expect(title, '标' * 32);
     });
 
+    test('请求应携带 2000 max_tokens 与含兜底指令的系统提示词', () async {
+      http.Request? captured;
+      final client = MockClient((request) async {
+        captured = request;
+        return http.Response.bytes(
+          utf8.encode(
+            json.encode({
+              'choices': [
+                {
+                  'message': {'content': '标题'},
+                },
+              ],
+            }),
+          ),
+          200,
+        );
+      });
+      final service = AiTitleService(client: client);
+
+      await service.generateTitle('内容', config);
+
+      final body = json.decode(captured!.body) as Map<String, dynamic>;
+      expect(body['max_tokens'], 2000);
+      final messages = body['messages'] as List<dynamic>;
+      final systemPrompt =
+          (messages.first as Map<String, dynamic>)['content'] as String;
+      expect(systemPrompt, contains('未命名笔记'));
+    });
+
+    test('模型返回空内容时应抛出异常并提示未返回内容', () {
+      final service = AiTitleService(client: mockWithTitle(''));
+
+      expect(
+        () => service.generateTitle('内容', config),
+        throwsA(
+          isA<AiTitleException>().having(
+            (e) => e.message,
+            'message',
+            contains('未返回内容'),
+          ),
+        ),
+      );
+    });
+
+    test('模型仅返回空白字符时应抛出异常', () {
+      final service = AiTitleService(client: mockWithTitle('  \n\t '));
+
+      expect(
+        () => service.generateTitle('内容', config),
+        throwsA(isA<AiTitleException>()),
+      );
+    });
+
+    test('输出以空行开头时应取首个非空行', () async {
+      final service = AiTitleService(
+        client: mockWithTitle('\n\n  会议纪要\n以下是解释'),
+      );
+
+      final title = await service.generateTitle('内容', config);
+
+      expect(title, '会议纪要');
+    });
+
+    test('纯标点输出应回退到原始首行而非报空标题', () async {
+      final service = AiTitleService(client: mockWithTitle('。。。'));
+
+      final title = await service.generateTitle('内容', config);
+
+      expect(title, '。。。');
+    });
+
+    test('纯引号输出应回退到原始首行而非报空标题', () async {
+      final service = AiTitleService(client: mockWithTitle('""'));
+
+      final title = await service.generateTitle('内容', config);
+
+      expect(title, '""');
+    });
+
+    test('兜底标题未命名笔记应原样通过', () async {
+      final service = AiTitleService(client: mockWithTitle('未命名笔记'));
+
+      final title = await service.generateTitle('内容', config);
+
+      expect(title, '未命名笔记');
+    });
+
     test('base URL 端点应自动补全 /chat/completions 后缀', () async {
       Uri? capturedUri;
       final client = MockClient((request) async {
