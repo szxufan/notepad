@@ -7,6 +7,7 @@ library widgets.editor_ai_flow_test;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -21,6 +22,7 @@ import 'package:notepad/services/ai_text_service.dart';
 import 'package:notepad/services/file_service.dart';
 import 'package:notepad/widgets/editor_panel.dart';
 import 'package:provider/provider.dart';
+import 'package:re_editor/re_editor.dart';
 
 void main() {
   late FileListProvider fileList;
@@ -101,24 +103,42 @@ void main() {
         child: const MaterialApp(home: Scaffold(body: EditorPanel())),
       ),
     );
+    // 帧后同步会创建编辑控制器并渲染编辑器
+    await tester.pump(const Duration(milliseconds: 100));
     await tester.pump();
   }
 
-  /// 选中文本并打开上下文菜单。
+  /// 获取编辑器虚拟化控制器。
+  CodeLineEditingController editorController(WidgetTester tester) {
+    return tester.widget<CodeEditor>(find.byType(CodeEditor)).controller!;
+  }
+
+  /// 选中文本并在选区内右键打开上下文菜单。
   ///
-  /// 直接调用 [EditableTextState.toggleToolbar]——桌面右键的内部入口，
-  /// 手势接线属 Flutter 自身实现，此处验证菜单内容与后续流程。
+  /// 右键点击位置需落在选区内，否则编辑器会把光标移动到点击处，
+  /// 使选区折叠（re_editor 的桌面选择行为）。
   Future<void> selectAndRightClick(
     WidgetTester tester,
     int start,
     int end,
   ) async {
-    final controller =
-        tester.widget<TextField>(find.byType(TextField)).controller!;
-    controller.selection = TextSelection(baseOffset: start, extentOffset: end);
+    editorController(tester).selection = CodeLineSelection.fromTextSelection(
+      index: 0,
+      selection: TextSelection(baseOffset: start, extentOffset: end),
+    );
     await tester.pump();
-    tester.state<EditableTextState>(find.byType(EditableText)).toggleToolbar();
-    await tester.pumpAndSettle();
+    // 内容区左上角：padding 16，行高 21，测试字体下首行字符为 14px 方块
+    final editorRect = tester.getRect(find.byType(CodeEditor));
+    final position = editorRect.topLeft + const Offset(30, 26);
+    final gesture = await tester.startGesture(
+      position,
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await gesture.up();
+    // 右键会让编辑器获得焦点，光标闪烁动画永不停止，不能用 pumpAndSettle
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
   }
 
   /// 点击菜单项并等待结果对话框就绪（MockClient 立即返回）。
@@ -137,20 +157,37 @@ void main() {
     expect(find.text('AI 摘要'), findsOneWidget);
     expect(find.text('AI 润色'), findsOneWidget);
     expect(find.text('AI 翻译'), findsOneWidget);
+
+    // 解除焦点以取消光标闪烁的周期定时器，避免 pending timers 报错
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump();
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('无选区右键不应显示 AI 菜单项', (tester) async {
     loadFile('你好世界');
     await pumpEditor(tester);
 
-    final controller =
-        tester.widget<TextField>(find.byType(TextField)).controller!;
-    controller.selection = const TextSelection.collapsed(offset: 2);
+    editorController(tester).selection = const CodeLineSelection.collapsed(
+      index: 0,
+      offset: 2,
+    );
     await tester.pump();
-    tester.state<EditableTextState>(find.byType(EditableText)).toggleToolbar();
-    await tester.pumpAndSettle();
+    final editorRect = tester.getRect(find.byType(CodeEditor));
+    final gesture = await tester.startGesture(
+      editorRect.topLeft + const Offset(30, 26),
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await gesture.up();
+    // 光标闪烁动画永不停止，不能用 pumpAndSettle
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.text('AI 摘要'), findsNothing);
+
+    // 解除焦点以取消光标闪烁的周期定时器，避免 pending timers 报错
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump();
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('AI 摘要替换选区应更新文件内容', (tester) async {
@@ -163,6 +200,7 @@ void main() {
     expect(find.text('摘要'), findsOneWidget);
 
     await tester.tap(find.text('替换选区'));
+    // 防抖 250ms 后内容落回文件状态
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(fileList.activeFile!.content, '摘要');
@@ -245,7 +283,10 @@ void main() {
     expect(find.text('AI 设置'), findsOneWidget);
 
     // 关闭设置对话框，让文件 IO 落定后再清理临时目录
+    // （编辑器已获焦，光标闪烁动画永不停止，不能用 pumpAndSettle）
     await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 }

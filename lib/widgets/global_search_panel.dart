@@ -45,6 +45,8 @@ class _GlobalSearchPanelState extends State<GlobalSearchPanel> {
   void _doSearch(String query) {
     final fileList = context.read<FileListProvider>();
     final editor = context.read<EditorProvider>();
+    // 活动文件的编辑缓冲可能尚未落回文件状态，先冲刷再搜索
+    editor.flushEditBuffer();
     editor.performGlobalSearch(fileList.files, query);
   }
 
@@ -63,13 +65,9 @@ class _GlobalSearchPanelState extends State<GlobalSearchPanel> {
     // 3. 打开查找栏并设置搜索文本（触发高亮）
     editor.showFind();
 
-    // 延迟设置 findText 和 matchIndex，等待 EditorPanel 同步活动文件
+    // 延迟设置 findText，等待 EditorPanel 注入新文件的查找控制器
     WidgetsBinding.instance.addPostFrameCallback((_) {
       editor.setFindText(editor.globalSearchText);
-      // 4. 跳转到首个匹配
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        editor.setCurrentMatchIndex(0);
-      });
     });
   }
 

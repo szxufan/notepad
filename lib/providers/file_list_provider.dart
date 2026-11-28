@@ -19,10 +19,17 @@ class FileListProvider extends ChangeNotifier {
     required this.fileService,
     this.aiTitleService,
     this.aiConfigGetter,
+    this.flushEditBuffer,
   });
 
   /// 文件服务实例。
   final FileService fileService;
+
+  /// 保存前冲刷编辑器防抖缓冲的回调（由应用层注入）。
+  ///
+  /// 编辑内容以编辑器控制器为缓冲，250ms 后才落回 Provider；
+  /// 保存入口统一冲刷，避免任意入口绕过导致旧内容落盘。
+  final void Function()? flushEditBuffer;
 
   /// AI 标题服务实例（可选，未注入时 AI 功能不可用）。
   final AiTitleService? aiTitleService;
@@ -191,6 +198,7 @@ class FileListProvider extends ChangeNotifier {
   ///
   /// 如果文件未命名（filePath 为 null），应先调用 [saveFileAs]。
   Future<void> saveFile(String id) async {
+    flushEditBuffer?.call();
     final file = getFile(id);
     if (file == null || file.isReadOnly) return;
     final saved = await fileService.saveFile(file);
@@ -201,6 +209,7 @@ class FileListProvider extends ChangeNotifier {
   ///
   /// 返回是否成功保存。用户取消时返回 false。
   Future<bool> saveFileAs(String id) async {
+    flushEditBuffer?.call();
     final file = getFile(id);
     if (file == null || file.isReadOnly) return false;
     final saved = await fileService.saveFileAs(file);
@@ -242,7 +251,15 @@ class FileListProvider extends ChangeNotifier {
     if (index < 0) return;
     final file = _files[index];
     if (file.isReadOnly) return;
-    if (file.content == content) return;
+    if (file.content == content) {
+      // 编辑后撤销回原内容时，markContentDirty 已提前置脏，
+      // 这里必须按磁盘快照重新计算，否则脏标记永远无法清除。
+      final isDirty = content != file.diskContent;
+      if (file.isDirty == isDirty) return;
+      _files[index] = file.copyWith(isDirty: isDirty);
+      notifyListeners();
+      return;
+    }
     var updated = file.copyWith(
       content: content,
       isDirty: content != file.diskContent,
@@ -250,6 +267,19 @@ class FileListProvider extends ChangeNotifier {
     );
     updated = _applyAutoTitle(updated);
     _files[index] = updated;
+    notifyListeners();
+  }
+
+  /// 立即标记文件有未保存修改（不做全文内容比较）。
+  ///
+  /// 编辑器每次按键调用；仅在干净 → 脏状态翻转时通知，
+  /// 保证状态栏/标签页及时反馈，同时避免超大文件下的逐键开销。
+  void markContentDirty(String id) {
+    final index = _files.indexWhere((f) => f.id == id);
+    if (index < 0) return;
+    final file = _files[index];
+    if (file.isReadOnly || file.isDirty) return;
+    _files[index] = file.copyWith(isDirty: true);
     notifyListeners();
   }
 
@@ -362,6 +392,7 @@ class FileListProvider extends ChangeNotifier {
 
   /// 保存所有未保存的文件。
   Future<void> saveAll() async {
+    flushEditBuffer?.call();
     final ids = _files.map((file) => file.id).toList();
     for (final id in ids) {
       final file = getFile(id);

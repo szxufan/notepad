@@ -1,10 +1,15 @@
 /// 查找替换栏组件。
 ///
 /// 提供查找、替换、上一个/下一个、替换/全部替换功能。
+///
+/// 实际的匹配搜索与高亮由 re_editor 的 [CodeFindController] 完成
+/// （隔离 isolate 执行，超大文件不阻塞 UI），本组件只负责输入 UI：
+/// 关键字/替换文本写入查找控制器，计数与导航读取其结果。
 library widgets.find_replace_bar;
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:re_editor/re_editor.dart';
 
 import '../providers/editor_provider.dart';
 import '../providers/file_list_provider.dart';
@@ -18,16 +23,20 @@ class FindReplaceBar extends StatefulWidget {
 }
 
 class _FindReplaceBarState extends State<FindReplaceBar> {
-  late TextEditingController _findController;
-  late TextEditingController _replaceController;
+  late TextEditingController _findInputController;
+  late TextEditingController _replaceInputController;
   late FocusNode _findFocusNode;
+
+  /// 无活动文件时的占位通知器（保持监听结构稳定）。
+  late final ValueNotifier<CodeFindValue?> _noFindNotifier =
+      ValueNotifier<CodeFindValue?>(null);
 
   @override
   void initState() {
     super.initState();
     final editor = context.read<EditorProvider>();
-    _findController = TextEditingController(text: editor.findText);
-    _replaceController = TextEditingController(text: editor.replaceText);
+    _findInputController = TextEditingController(text: editor.findText);
+    _replaceInputController = TextEditingController(text: editor.replaceText);
     _findFocusNode = FocusNode();
     // 自动聚焦查找框
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -37,33 +46,31 @@ class _FindReplaceBarState extends State<FindReplaceBar> {
 
   @override
   void dispose() {
-    _findController.dispose();
-    _replaceController.dispose();
+    _findInputController.dispose();
+    _replaceInputController.dispose();
     _findFocusNode.dispose();
+    _noFindNotifier.dispose();
     super.dispose();
   }
+
+  /// 当前查找控制器（无活动文件时回退到占位通知器）。
+  Listenable get _findListenable =>
+      context.read<EditorProvider>().findController ?? _noFindNotifier;
 
   @override
   Widget build(BuildContext context) {
     final editor = context.watch<EditorProvider>();
     final isReadOnly =
         context.watch<FileListProvider>().activeFile?.isReadOnly ?? false;
-    // 同步控制器文本
-    if (_findController.text != editor.findText) {
-      _findController.text = editor.findText;
+    // 同步控制器文本（程序化预填：全局搜索跳转、选中文本预填）
+    if (_findInputController.text != editor.findText) {
+      _findInputController.text = editor.findText;
     }
-    if (_replaceController.text != editor.replaceText) {
-      _replaceController.text = editor.replaceText;
+    if (_replaceInputController.text != editor.replaceText) {
+      _replaceInputController.text = editor.replaceText;
     }
 
-    final matchCount = editor.matchCount;
-    final currentIndex = editor.currentMatchIndex;
     final isRegexError = editor.useRegex && editor.findError != null;
-    final matchText = isRegexError
-        ? '正则错误'
-        : (matchCount > 0
-            ? '${currentIndex + 1}/$matchCount'
-            : (editor.findText.isNotEmpty ? '无匹配' : ''));
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -86,7 +93,7 @@ class _FindReplaceBarState extends State<FindReplaceBar> {
                 child: SizedBox(
                   height: 32,
                   child: TextField(
-                    controller: _findController,
+                    controller: _findInputController,
                     focusNode: _findFocusNode,
                     decoration: const InputDecoration(
                       hintText: '查找',
@@ -95,12 +102,8 @@ class _FindReplaceBarState extends State<FindReplaceBar> {
                           EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       border: OutlineInputBorder(),
                     ),
-                    onChanged: (value) {
-                      editor.setFindText(value);
-                    },
-                    onSubmitted: (_) {
-                      editor.findNext();
-                    },
+                    onChanged: editor.setFindText,
+                    onSubmitted: (_) => editor.findNext(),
                   ),
                 ),
               ),
@@ -130,37 +133,62 @@ class _FindReplaceBarState extends State<FindReplaceBar> {
                 onPressed: () => editor.setUseRegex(!editor.useRegex),
               ),
               const SizedBox(width: 4),
-              Text(
-                matchText,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: isRegexError
-                          ? Theme.of(context).colorScheme.error
-                          : null,
-                    ),
+              // 匹配计数：来自查找控制器的搜索结果
+              ListenableBuilder(
+                listenable: _findListenable,
+                builder: (context, _) {
+                  final value = editor.findController?.value;
+                  final result = value?.result;
+                  final matchCount = result?.matches.length ?? 0;
+                  final currentIndex = result?.index ?? 0;
+                  final matchText = isRegexError
+                      ? '正则错误'
+                      : (value?.searching ?? false
+                          ? '搜索中…'
+                          : (matchCount > 0
+                              ? '${currentIndex + 1}/$matchCount'
+                              : (editor.findText.isNotEmpty ? '无匹配' : '')));
+                  return Text(
+                    matchText,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: isRegexError
+                              ? Theme.of(context).colorScheme.error
+                              : null,
+                        ),
+                  );
+                },
               ),
-              IconButton(
-                icon: const Icon(Icons.keyboard_arrow_up, size: 20),
-                tooltip: '上一个匹配',
-                constraints: const BoxConstraints(
-                  minWidth: 28,
-                  minHeight: 28,
-                ),
-                padding: EdgeInsets.zero,
-                onPressed: matchCount > 0
-                    ? () => editor.findPrevious()
-                    : null,
-              ),
-              IconButton(
-                icon: const Icon(Icons.keyboard_arrow_down, size: 20),
-                tooltip: '下一个匹配',
-                constraints: const BoxConstraints(
-                  minWidth: 28,
-                  minHeight: 28,
-                ),
-                padding: EdgeInsets.zero,
-                onPressed: matchCount > 0
-                    ? () => editor.findNext()
-                    : null,
+              ListenableBuilder(
+                listenable: _findListenable,
+                builder: (context, _) {
+                  final hasMatches = _hasMatches(editor);
+                  return Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.keyboard_arrow_up, size: 20),
+                        tooltip: '上一个匹配',
+                        constraints: const BoxConstraints(
+                          minWidth: 28,
+                          minHeight: 28,
+                        ),
+                        padding: EdgeInsets.zero,
+                        onPressed:
+                            hasMatches ? editor.findPrevious : null,
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.keyboard_arrow_down, size: 20),
+                        tooltip: '下一个匹配',
+                        constraints: const BoxConstraints(
+                          minWidth: 28,
+                          minHeight: 28,
+                        ),
+                        padding: EdgeInsets.zero,
+                        onPressed: hasMatches ? editor.findNext : null,
+                      ),
+                    ],
+                  );
+                },
               ),
               IconButton(
                 icon: const Icon(Icons.close, size: 18),
@@ -182,7 +210,7 @@ class _FindReplaceBarState extends State<FindReplaceBar> {
                 child: SizedBox(
                   height: 32,
                   child: TextField(
-                    controller: _replaceController,
+                    controller: _replaceInputController,
                     decoration: const InputDecoration(
                       hintText: '替换',
                       isDense: true,
@@ -190,30 +218,33 @@ class _FindReplaceBarState extends State<FindReplaceBar> {
                           EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       border: OutlineInputBorder(),
                     ),
-                    onChanged: (value) {
-                      editor.setReplaceText(value);
-                    },
+                    onChanged: editor.setReplaceText,
                   ),
                 ),
               ),
               const SizedBox(width: 8),
-              TextButton(
-                onPressed: matchCount > 0 && !isReadOnly
-                    ? () {
-                        final newContent = editor.replace();
-                        _onReplaced(newContent);
-                      }
-                    : null,
-                child: const Text('替换'),
-              ),
-              TextButton(
-                onPressed: editor.findText.isNotEmpty && !isReadOnly
-                    ? () {
-                        final newContent = editor.replaceAll();
-                        _onReplaced(newContent);
-                      }
-                    : null,
-                child: const Text('全部替换'),
+              ListenableBuilder(
+                listenable: _findListenable,
+                builder: (context, _) {
+                  final hasMatches = _hasMatches(editor);
+                  return Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextButton(
+                        onPressed: hasMatches && !isReadOnly
+                            ? editor.replaceMatch
+                            : null,
+                        child: const Text('替换'),
+                      ),
+                      TextButton(
+                        onPressed: hasMatches && !isReadOnly
+                            ? editor.replaceAllMatches
+                            : null,
+                        child: const Text('全部替换'),
+                      ),
+                    ],
+                  );
+                },
               ),
             ],
           ),
@@ -222,11 +253,12 @@ class _FindReplaceBarState extends State<FindReplaceBar> {
     );
   }
 
-  /// 替换后同步文件内容，编辑器面板会响应更新显示。
-  void _onReplaced(String newContent) {
-    final fileList = context.read<FileListProvider>();
-    final activeFile = fileList.activeFile;
-    if (activeFile == null) return;
-    fileList.updateContent(activeFile.id, newContent);
+  /// 查找控制器是否已有可用匹配结果（未过期且非空）。
+  bool _hasMatches(EditorProvider editor) {
+    final value = editor.findController?.value;
+    if (value == null || value.searching) return false;
+    final result = value.result;
+    if (result == null) return false;
+    return result.matches.isNotEmpty && !result.dirty;
   }
 }

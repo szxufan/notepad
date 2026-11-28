@@ -18,6 +18,7 @@ import 'package:notepad/services/encoding_service.dart';
 import 'package:notepad/services/file_service.dart';
 import 'package:notepad/services/file_watch_service.dart';
 import 'package:provider/provider.dart';
+import 'package:re_editor/re_editor.dart';
 
 class _CancelledSaveAsFileService extends FileService {
   @override
@@ -64,6 +65,11 @@ void main() {
   Future<void> disposeApp(WidgetTester tester) async {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 100));
+  }
+
+  /// 获取当前编辑器的虚拟化控制器（每活动文件一个）。
+  CodeLineEditingController editorController(WidgetTester tester) {
+    return tester.widget<CodeEditor>(find.byType(CodeEditor)).controller!;
   }
 
   /// 加载一个无磁盘路径的测试文件。
@@ -216,15 +222,19 @@ void main() {
       expect(find.text('UTF-8'), findsOneWidget);
 
       // 移动光标到第二字符后
-      final controller =
-          tester.widget<TextField>(find.byType(TextField).first).controller!;
-      controller.selection = const TextSelection.collapsed(offset: 2);
+      final controller = editorController(tester);
+      controller.selection = const CodeLineSelection.collapsed(
+        index: 0,
+        offset: 2,
+      );
       await tester.pump();
       expect(find.text('行 1, 列 3'), findsOneWidget);
 
       // 选中文本应显示选区计数
-      controller.selection =
-          const TextSelection(baseOffset: 0, extentOffset: 2);
+      controller.selection = CodeLineSelection.fromTextSelection(
+        index: 0,
+        selection: const TextSelection(baseOffset: 0, extentOffset: 2),
+      );
       await tester.pump();
       expect(find.text('已选 2 / 4 字符'), findsOneWidget);
 
@@ -250,13 +260,14 @@ void main() {
         ),
       ]);
       await pumpApp(tester);
-      final controller =
-          tester.widget<TextField>(find.byType(TextField).first).controller!;
-      controller.selection =
-          const TextSelection(baseOffset: 1, extentOffset: 3);
+      editorController(tester).selection = CodeLineSelection.fromTextSelection(
+        index: 0,
+        selection: const TextSelection(baseOffset: 1, extentOffset: 3),
+      );
       await tester.pump();
       expect(cursor.line, 1);
-      expect(cursor.column, 2);
+      // 列号取光标活动端（extent）：offset 3 → 列 4
+      expect(cursor.column, 4);
       expect(cursor.selectionLength, 2);
 
       fileList.switchToFile('second');
@@ -266,7 +277,11 @@ void main() {
       expect(cursor.line, 1);
       expect(cursor.column, 1);
       expect(cursor.selectionLength, 0);
-      expect(controller.selection, const TextSelection.collapsed(offset: 0));
+      // 切换后是新控制器，光标应归零
+      expect(
+        editorController(tester).selection,
+        const CodeLineSelection.collapsed(index: 0, offset: 0),
+      );
 
       await disposeApp(tester);
     });

@@ -22,6 +22,7 @@ import 'package:notepad/services/file_watch_service.dart';
 import 'package:notepad/widgets/editor_panel.dart';
 import 'package:notepad/widgets/file_list_panel.dart';
 import 'package:provider/provider.dart';
+import 'package:re_editor/re_editor.dart';
 
 /// 模拟另存为对话框：直接写入临时目录（不弹真实对话框）。
 ///
@@ -429,13 +430,13 @@ void main() {
       await pumpApp(tester);
 
       expect(find.text('大文件 · 只读模式，仅显示开头部分，不可编辑或保存'), findsOneWidget);
-      final textField = tester.widget<TextField>(
+      final codeEditor = tester.widget<CodeEditor>(
         find.descendant(
           of: find.byType(EditorPanel),
-          matching: find.byType(TextField),
+          matching: find.byType(CodeEditor),
         ),
       );
-      expect(textField.readOnly, true);
+      expect(codeEditor.readOnly, true);
 
       await disposeApp(tester);
     });
@@ -445,13 +446,13 @@ void main() {
       await pumpApp(tester);
 
       expect(find.text('大文件 · 只读模式，仅显示开头部分，不可编辑或保存'), findsNothing);
-      final textField = tester.widget<TextField>(
+      final codeEditor = tester.widget<CodeEditor>(
         find.descendant(
           of: find.byType(EditorPanel),
-          matching: find.byType(TextField),
+          matching: find.byType(CodeEditor),
         ),
       );
-      expect(textField.readOnly, false);
+      expect(codeEditor.readOnly, false);
 
       await disposeApp(tester);
     });

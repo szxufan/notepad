@@ -43,6 +43,9 @@ class _HomePageState extends State<HomePage> {
   /// 文件监听服务引用。
   late FileWatchService _fileWatchService;
 
+  /// 编辑器 Provider 引用（定时器回调中不再使用 State 的 BuildContext）。
+  late EditorProvider _editorProvider;
+
   /// 各文件等待用户处理的外部修改内容，同时用于防止重复弹窗。
   final Map<String, String> _pendingReloadContents = {};
 
@@ -54,13 +57,18 @@ class _HomePageState extends State<HomePage> {
     super.initState();
     _draftService = context.read<DraftService>();
     _fileWatchService = context.read<FileWatchService>();
+    _editorProvider = context.read<EditorProvider>();
     _fileWatchService.onExternalChange = _onExternalChange;
     _fileWatchService.onFileDeleted = _onFileDeleted;
     _fileWatchService.onFileTooLarge = _onFileTooLarge;
     // 启动自动保存草稿与外部修改监听
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final fileList = context.read<FileListProvider>();
-      _draftService.startAutoSave(() async => fileList.allFiles);
+      _draftService.startAutoSave(() async {
+        // 草稿快照前冲刷编辑缓冲，保证崩溃恢复不丢最近输入
+        _editorProvider.flushEditBuffer();
+        return fileList.allFiles;
+      });
       _fileWatchService.start(() => fileList.allFiles);
       _registerAppChannel();
       if (widget.startupFiles.isNotEmpty) {
@@ -118,6 +126,7 @@ class _HomePageState extends State<HomePage> {
     if (current.diskContent == newDiskContent) return;
     if (!current.isDirty) {
       fileList.applyExternalReload(current.id, newDiskContent);
+      _pushExternalContent(current.id, newDiskContent);
       return;
     }
     final dialogPending = _pendingReloadContents.containsKey(current.id);
@@ -148,7 +157,13 @@ class _HomePageState extends State<HomePage> {
       final latestFile = fileList.getFile(current.id);
       if (latestFile == null || latestFile.diskContent == latestContent) return;
       fileList.applyExternalReload(current.id, latestContent);
+      _pushExternalContent(current.id, latestContent);
     });
+  }
+
+  /// 活动文件内容被外部替换后，把新内容推入编辑器缓冲。
+  void _pushExternalContent(String fileId, String content) {
+    context.read<EditorProvider>().replaceEditorContent(fileId, content);
   }
 
   /// 已打开文件增长到只读阈值以上：保留当前内容并提示重新打开。
@@ -211,6 +226,8 @@ class _HomePageState extends State<HomePage> {
       }
       return false;
     }
+    // 保存前冲刷编辑缓冲，确保落盘的是最新内容
+    context.read<EditorProvider>().flushEditBuffer();
     try {
       if (saveAs || file.filePath == null) {
         return await fileList.saveFileAs(id);

@@ -1,10 +1,15 @@
 /// 编辑器状态管理。
 ///
-/// 管理字体大小、查找替换功能的状态。
+/// 管理字体大小、查找替换功能的状态，并持有编辑器面板注入的
+/// 虚拟化编辑控制器（re_editor）引用，作为 UI 层与编辑器之间的桥梁。
+///
+/// 单文件查找替换由 re_editor 的 [CodeFindController] 负责
+/// （隔离 isolate 中执行，不阻塞 UI）；本类只维护查找栏 UI 所需的镜像状态。
 library providers.editor_provider;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
+import 'package:re_editor/re_editor.dart';
 
 import '../models/note_file.dart';
 
@@ -49,9 +54,9 @@ class EditorProvider extends ChangeNotifier {
   /// 字体大小调节步长。
   static const double fontSizeStep = 1.0;
 
-  /// 单文件匹配数量上限。
+  /// 全局搜索单文件匹配数量上限。
   ///
-  /// 防止大文件搜索产生海量匹配导致高亮卡顿/内存溢出，超出部分不再高亮。
+  /// 防止大文件搜索产生海量匹配导致卡顿/内存溢出，超出部分不再计入。
   static const int maxMatchesPerFile = 1000;
 
   /// 当前字体大小。
@@ -66,13 +71,13 @@ class EditorProvider extends ChangeNotifier {
   /// 获取是否显示查找替换栏。
   bool get showFindReplace => _showFindReplace;
 
-  /// 查找文本。
+  /// 查找文本（查找栏镜像状态，实际搜索由 CodeFindController 执行）。
   String _findText = '';
 
   /// 获取查找文本。
   String get findText => _findText;
 
-  /// 替换文本。
+  /// 替换文本（镜像状态）。
   String _replaceText = '';
 
   /// 获取替换文本。
@@ -90,32 +95,10 @@ class EditorProvider extends ChangeNotifier {
   /// 获取正则表达式错误信息。
   String? get findError => _findError;
 
-  /// 当前匹配位置列表。
-  List<TextRange> _findMatches = [];
-
-  /// 获取当前匹配位置列表。
-  List<TextRange> get findMatches => _findMatches;
-
-  /// 当前匹配项索引（-1 表示无匹配）。
-  int _currentMatchIndex = -1;
-
-  /// 获取当前匹配项索引。
-  int get currentMatchIndex => _currentMatchIndex;
-
-  /// 获取匹配总数。
-  int get matchCount => _findMatches.length;
-
-  /// 当前活动文件的内容（用于查找替换）。
-  String _currentContent = '';
-
-  /// 获取当前活动文件内容。
-  String get currentContent => _currentContent;
-
   /// 当前活动文件的 ID。
-  String? _currentFileId;
-
-  /// 获取当前活动文件的 ID。
-  String? get currentFileId => _currentFileId;
+  ///
+  /// 与注入的编辑器会话一一对应，无活动文件时为 null。
+  String? get currentFileId => _editingFileId;
 
   /// 编辑器当前选中的文本（由 EditorPanel 同步）。
   ///
@@ -126,38 +109,76 @@ class EditorProvider extends ChangeNotifier {
   /// 获取编辑器当前选中的文本。
   String get selectedText => _selectedText;
 
+  // === 编辑器会话（由 EditorPanel 注入） ===
+
+  /// 活动文件的查找控制器（实际搜索逻辑所在地）。
+  CodeFindController? _findController;
+
+  /// 获取活动文件的查找控制器（无活动文件时为 null）。
+  ///
+  /// 供查找栏读取匹配计数/驱动导航；查找栏自身不创建控制器。
+  CodeFindController? get findController => _findController;
+
+  /// 活动文件的 ID（与控制器一一对应）。
+  String? _editingFileId;
+
+  /// 内容防抖同步回调（EditorPanel 提供，将控制器文本落回 Provider）。
+  void Function()? _flushHandler;
+
+  /// 外部内容替换计数器（外部修改重载/编码切换时递增）。
+  ///
+  /// EditorPanel 监听该值，把文件内容重新推入编辑控制器。
+  int _reloadStamp = 0;
+
+  /// 获取外部内容替换计数器。
+  int get reloadStamp => _reloadStamp;
+
+  /// 注入活动文件的编辑器会话。
+  ///
+  /// 通知监听者：查找栏据此重新绑定到新注入的控制器，避免持有已释放的旧控制器。
+  void attachEditor({
+    required String fileId,
+    required CodeFindController findController,
+    required void Function() flush,
+  }) {
+    _editingFileId = fileId;
+    _findController = findController;
+    _flushHandler = flush;
+    notifyListeners();
+  }
+
+  /// 解除编辑器会话注入。
+  ///
+  /// 仅当文件 ID 匹配时生效，避免文件切换时误删新会话。
+  void detachEditor(String? fileId) {
+    if (_editingFileId != fileId) return;
+    _editingFileId = null;
+    _findController = null;
+    _flushHandler = null;
+    notifyListeners();
+  }
+
+  /// 将编辑缓冲区的未同步内容立即落回文件状态。
+  ///
+  /// 保存、草稿自动保存、全局搜索等依赖完整内容的操作前必须调用。
+  void flushEditBuffer() {
+    _flushHandler?.call();
+  }
+
+  /// 活动文件内容被外部替换（外部修改重载、编码切换）时调用。
+  ///
+  /// 递增替换计数，编辑器面板据此把新内容推入编辑控制器。
+  void replaceEditorContent(String fileId, String content) {
+    if (_editingFileId != fileId) return;
+    _reloadStamp++;
+    notifyListeners();
+  }
+
   /// 同步编辑器选中文本。
   ///
   /// 无有效选区时传入空字符串。该方法刻意不通知监听者。
   void setSelectedText(String text) {
     _selectedText = text;
-  }
-
-  /// 设置当前活动文件。
-  ///
-  /// 当活动文件切换时，更新内容并重新计算匹配。
-  void setActiveFile(NoteFile? file) {
-    _currentFileId = file?.id;
-    _currentContent = file?.content ?? '';
-    if (_findText.isNotEmpty) {
-      _recomputeMatches();
-    } else {
-      _findMatches = [];
-      _currentMatchIndex = -1;
-    }
-    notifyListeners();
-  }
-
-  /// 更新当前内容（编辑时调用）。
-  void updateContent(String content) {
-    // 内容未变化时不通知，避免无意义的重建
-    if (_currentContent == content) return;
-    _currentContent = content;
-    // 延迟重新计算匹配由调用方防抖处理
-    if (_findText.isNotEmpty) {
-      _recomputeMatches();
-    }
-    notifyListeners();
   }
 
   /// 增大字体大小。
@@ -189,13 +210,17 @@ class EditorProvider extends ChangeNotifier {
 
   /// 显示查找替换栏。
   ///
-  /// 若编辑器存在有效选区，则用选中文本预填查找框（覆盖原有内容）
-  /// 并立即重新计算匹配。
+  /// 若编辑器存在有效选区，则用选中文本预填查找框（覆盖原有内容）。
+  /// 预填直接写镜像并同步查找控制器，全程只通知一次。
   void showFind() {
     final selected = _selectedText;
     if (selected.isNotEmpty) {
       _findText = selected;
-      _recomputeMatches();
+      _recomputeFindError();
+      final findController = _findController;
+      if (findController != null) {
+        _syncFindInput(findController, selected);
+      }
     }
     _showFindReplace = true;
     notifyListeners();
@@ -206,10 +231,19 @@ class EditorProvider extends ChangeNotifier {
     _showFindReplace = false;
     _findText = '';
     _replaceText = '';
-    _findMatches = [];
-    _currentMatchIndex = -1;
     _findError = null;
     // 保留 _useRegex，下次打开时保持上次模式
+    // 清空查找模式，编辑器高亮随之消失
+    final findController = _findController;
+    if (findController != null) {
+      findController.value = _emptyFindValue(
+        regex: findController.value?.option.regex ?? false,
+      );
+      // 输入框内容也必须清空：TextEditingController 仅在文本变化时通知，
+      // 否则下次预填相同关键字时不会触发新的搜索。
+      findController.findInputController.text = '';
+      findController.replaceInputController.text = '';
+    }
     notifyListeners();
   }
 
@@ -222,174 +256,110 @@ class EditorProvider extends ChangeNotifier {
     }
   }
 
-  /// 设置查找文本并重新计算匹配。
+  /// 设置查找文本并同步到查找控制器。
   void setFindText(String text) {
     _findText = text;
-    _recomputeMatches();
+    _recomputeFindError();
+    final findController = _findController;
+    if (findController != null) {
+      _syncFindInput(findController, text);
+    }
     notifyListeners();
   }
 
-  /// 设置替换文本。
+  /// 将镜像状态恢复到新注入的查找控制器（切换文件后重建控制器时调用）。
+  void restoreFindState(CodeFindController controller) {
+    if (!_showFindReplace) return;
+    _syncFindInput(controller, _findText);
+    if (controller.replaceInputController.text != _replaceText) {
+      controller.replaceInputController.text = _replaceText;
+    }
+  }
+
+  /// 把关键字写入查找控制器，并保证一定触发一次搜索。
+  ///
+  /// TextEditingController 仅在文本变化时通知，而隐藏查找栏会清空
+  /// CodeFindValue.pattern 却可能保留输入框文本；若只做相等判断，
+  /// 同一关键字再次打开/预填时不会重新搜索。这里在模式不一致时
+  /// 先把输入框置空再写回，确保 pattern 变化触发重新搜索。
+  void _syncFindInput(CodeFindController controller, String text) {
+    final input = controller.findInputController;
+    if (input.text == text && controller.value?.option.pattern == text) return;
+    input.text = '';
+    if (text.isEmpty) {
+      // 清空到空串不会产生通知，先写入占位值以触发 pattern 变化。
+      input.text = '\u200b';
+    }
+    input.text = text;
+  }
+
+  /// 设置替换文本并同步到查找控制器。
   void setReplaceText(String text) {
     _replaceText = text;
+    final findController = _findController;
+    if (findController != null &&
+        findController.replaceInputController.text != text) {
+      findController.replaceInputController.text = text;
+    }
     notifyListeners();
   }
 
-  /// 设置是否使用正则表达式并重新计算匹配。
+  /// 设置是否使用正则表达式并同步到查找控制器。
   void setUseRegex(bool value) {
     if (_useRegex == value) return;
     _useRegex = value;
-    _recomputeMatches();
+    _recomputeFindError();
+    final option = _findController?.value?.option;
+    if (option != null && option.regex != value) {
+      _findController?.toggleRegex();
+    }
     notifyListeners();
-  }
-
-  /// 重新计算匹配位置。
-  void _recomputeMatches() {
-    _findError = null;
-    if (_findText.isEmpty || _currentContent.isEmpty) {
-      _findMatches = [];
-      _currentMatchIndex = -1;
-      return;
-    }
-    if (_useRegex) {
-      _recomputeRegexMatches();
-      return;
-    }
-    final matches = <TextRange>[];
-    var start = 0;
-    while (true) {
-      final index = _currentContent.indexOf(_findText, start);
-      if (index < 0) break;
-      matches.add(TextRange(start: index, end: index + _findText.length));
-      if (matches.length >= maxMatchesPerFile) break;
-      start = index + _findText.length;
-      // 避免空字符串无限循环
-      if (_findText.isEmpty) break;
-    }
-    _applyMatches(matches);
-  }
-
-  /// 按正则表达式重新计算匹配位置。
-  void _recomputeRegexMatches() {
-    final matches = <TextRange>[];
-    try {
-      final regex = RegExp(_findText);
-      for (final match in regex.allMatches(_currentContent)) {
-        matches.add(TextRange(start: match.start, end: match.end));
-        if (matches.length >= maxMatchesPerFile) break;
-      }
-    } on FormatException catch (e) {
-      // 正则不合法：视为无匹配，记录错误信息
-      _findError = e.message;
-      _findMatches = [];
-      _currentMatchIndex = -1;
-      return;
-    }
-    _applyMatches(matches);
-  }
-
-  /// 应用匹配列表，匹配列表未变化时保留当前索引。
-  void _applyMatches(List<TextRange> matches) {
-    final matchesUnchanged = _sameRanges(_findMatches, matches);
-    _findMatches = matches;
-    if (matches.isEmpty) {
-      _currentMatchIndex = -1;
-    } else if (matchesUnchanged &&
-        _currentMatchIndex >= 0 &&
-        _currentMatchIndex < matches.length) {
-      // 匹配列表未变：保留当前索引
-    } else {
-      _currentMatchIndex = 0;
-    }
-  }
-
-  /// 比较两个匹配列表是否相同。
-  static bool _sameRanges(List<TextRange> a, List<TextRange> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i].start != b[i].start || a[i].end != b[i].end) return false;
-    }
-    return true;
   }
 
   /// 跳转到下一个匹配项。
   void findNext() {
-    if (_findMatches.isEmpty) return;
-    _currentMatchIndex = (_currentMatchIndex + 1) % _findMatches.length;
-    notifyListeners();
+    _findController?.nextMatch();
   }
 
   /// 跳转到上一个匹配项。
   void findPrevious() {
-    if (_findMatches.isEmpty) return;
-    _currentMatchIndex =
-        (_currentMatchIndex - 1 + _findMatches.length) % _findMatches.length;
-    notifyListeners();
+    _findController?.previousMatch();
   }
 
   /// 替换当前匹配项。
-  ///
-  /// 返回替换后的新内容。
-  String replace() {
-    if (_findMatches.isEmpty || _currentMatchIndex < 0) {
-      return _currentContent;
-    }
-    final match = _findMatches[_currentMatchIndex];
-    final newContent = _currentContent.replaceRange(
-      match.start,
-      match.end,
-      _replaceText,
-    );
-    _currentContent = newContent;
-    _recomputeMatches();
-    // 调整当前索引
-    if (_findMatches.isNotEmpty) {
-      if (_currentMatchIndex >= _findMatches.length) {
-        _currentMatchIndex = _findMatches.length - 1;
-      }
-    } else {
-      _currentMatchIndex = -1;
-    }
-    notifyListeners();
-    return newContent;
+  void replaceMatch() {
+    _findController?.replaceMatch();
   }
 
   /// 替换所有匹配项。
-  ///
-  /// 返回替换后的新内容。
-  String replaceAll() {
-    if (_findText.isEmpty || _currentContent.isEmpty) {
-      return _currentContent;
-    }
-    if (_useRegex) {
-      // 正则不合法时不替换
-      if (_findError != null) {
-        return _currentContent;
-      }
-      final newContent = _currentContent.replaceAll(
-        RegExp(_findText),
-        _replaceText,
-      );
-      _currentContent = newContent;
-      _findMatches = [];
-      _currentMatchIndex = -1;
-      notifyListeners();
-      return newContent;
-    }
-    final newContent = _currentContent.replaceAll(_findText, _replaceText);
-    _currentContent = newContent;
-    _findMatches = [];
-    _currentMatchIndex = -1;
-    notifyListeners();
-    return newContent;
+  void replaceAllMatches() {
+    _findController?.replaceAllMatches();
   }
 
-  /// 获取当前匹配的 [TextRange]（无匹配时返回 null）。
-  TextRange? get currentMatch {
-    if (_currentMatchIndex < 0 || _currentMatchIndex >= _findMatches.length) {
-      return null;
+  /// 计算查找正则的合法性错误信息。
+  void _recomputeFindError() {
+    if (!_useRegex || _findText.isEmpty) {
+      _findError = null;
+      return;
     }
-    return _findMatches[_currentMatchIndex];
+    try {
+      RegExp(_findText);
+      _findError = null;
+    } on FormatException catch (e) {
+      _findError = e.message;
+    }
+  }
+
+  /// 构造空的查找值（保留大小写敏感默认开启以与旧版行为一致）。
+  CodeFindValue _emptyFindValue({required bool regex}) {
+    return CodeFindValue(
+      option: CodeFindOption(
+        pattern: '',
+        caseSensitive: true,
+        regex: regex,
+      ),
+      replaceMode: false,
+    );
   }
 
   // === 全局搜索 ===
@@ -430,13 +400,6 @@ class EditorProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 设置当前匹配索引（用于全局搜索跳转）。
-  void setCurrentMatchIndex(int index) {
-    if (index < 0 || index >= _findMatches.length) return;
-    _currentMatchIndex = index;
-    notifyListeners();
-  }
-
   /// 执行全局搜索。
   ///
   /// [files] 为所有打开的文件列表，[query] 为搜索文本。
@@ -468,7 +431,7 @@ class EditorProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 搜索内容，返回所有匹配位置（复用现有逻辑）。
+  /// 搜索内容，返回所有匹配位置（全局搜索用）。
   List<TextRange> _searchContent(String content, String query) {
     if (query.isEmpty || content.isEmpty) return [];
     if (_useRegex) {

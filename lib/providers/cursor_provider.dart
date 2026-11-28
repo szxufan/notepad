@@ -2,10 +2,12 @@
 ///
 /// 独立的轻量通知器：光标/选区变化只通知状态栏，
 /// 避免编辑器全局重建（EditorProvider 刻意不在选区变化时通知）。
+///
+/// 行列值由编辑器面板基于虚拟化控制器预计算后传入，
+/// 这里不再扫描文本内容，保证超大文件下每次按键 O(1)。
 library providers.cursor_provider;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/painting.dart';
 
 /// 光标位置 Provider。
 class CursorProvider extends ChangeNotifier {
@@ -27,30 +29,21 @@ class CursorProvider extends ChangeNotifier {
   /// 获取选中文本长度。
   int get selectionLength => _selectionLength;
 
-  /// 根据编辑器选区与文本更新光标位置。
+  /// 根据编辑器预计算的光标数据更新状态。
   ///
   /// 值未变化时不通知，避免无意义的重建。
-  void update(TextSelection selection, String text) {
-    var line = 1;
-    var column = 1;
-    var selectionLength = 0;
-    if (selection.isValid) {
-      final offset = selection.baseOffset.clamp(0, text.length);
-      final before = text.substring(0, offset);
-      line = '\n'.allMatches(before).length + 1;
-      column = offset - before.lastIndexOf('\n');
-      if (!selection.isCollapsed) {
-        selectionLength = selection.end - selection.start;
-      }
-    }
-    if (line == _line &&
-        column == _column &&
-        selectionLength == _selectionLength) {
+  void update(int line, int column, int selectionLength) {
+    final safeLine = line < 1 ? 1 : line;
+    final safeColumn = column < 1 ? 1 : column;
+    final safeLength = selectionLength < 0 ? 0 : selectionLength;
+    if (safeLine == _line &&
+        safeColumn == _column &&
+        safeLength == _selectionLength) {
       return;
     }
-    _line = line;
-    _column = column;
-    _selectionLength = selectionLength;
+    _line = safeLine;
+    _column = safeColumn;
+    _selectionLength = safeLength;
     notifyListeners();
   }
 }

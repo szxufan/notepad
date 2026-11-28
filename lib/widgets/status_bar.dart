@@ -13,6 +13,7 @@ import '../providers/editor_provider.dart';
 import '../providers/file_list_provider.dart';
 import '../services/encoding_service.dart';
 
+
 /// 底部状态栏。
 class StatusBar extends StatelessWidget {
   const StatusBar({super.key});
@@ -158,6 +159,13 @@ class _EncodingLabel extends StatelessWidget {
     }
     try {
       await fileList.switchEncoding(file.id, name);
+      // 活动文件重读磁盘后，把新内容推入编辑器缓冲（file 是旧实例，需重取）
+      final reloaded = fileList.getFile(file.id);
+      if (reloaded != null && context.mounted) {
+        context
+            .read<EditorProvider>()
+            .replaceEditorContent(reloaded.id, reloaded.content);
+      }
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
