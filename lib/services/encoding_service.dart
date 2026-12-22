@@ -70,6 +70,37 @@ class EncodingService {
   static const List<int> _utf16LeBom = [0xFF, 0xFE];
   static const List<int> _utf16BeBom = [0xFE, 0xFF];
 
+  /// 二进制检测的采样窗口（字节）。
+  static const int binarySampleSize = 8192;
+
+  /// 判断字节内容是否疑似二进制（而非文本）。
+  ///
+  /// 启发式规则（与 git / VS Code 的做法一致）：采样开头
+  /// [binarySampleSize] 字节，出现 NUL 字节，或除 \t \n \r 之外的
+  /// 控制字符占比超过 10%，即判定为二进制。带 BOM 的内容视为文本：
+  /// BOM 是明确的文本编码标识，且 UTF-16 文本每隔一字节就是 NUL，
+  /// 不能按 NUL 判二进制。
+  static bool isLikelyBinary(List<int> bytes) {
+    if (bytes.isEmpty) return false;
+    if (_startsWith(bytes, _utf8Bom) ||
+        _startsWith(bytes, _utf16LeBom) ||
+        _startsWith(bytes, _utf16BeBom)) {
+      return false;
+    }
+    final end =
+        bytes.length < binarySampleSize ? bytes.length : binarySampleSize;
+    var controls = 0;
+    for (var i = 0; i < end; i++) {
+      final byte = bytes[i];
+      // NUL 几乎只出现在二进制内容里，立即判定
+      if (byte == 0) return true;
+      if (byte < 0x20 && byte != 0x09 && byte != 0x0A && byte != 0x0D) {
+        controls++;
+      }
+    }
+    return controls > end ~/ 10;
+  }
+
   /// 检测字节内容的编码并解码。
   ///
   /// 检测顺序：UTF-8 BOM → UTF-16 LE/BE BOM → 严格 UTF-8 →

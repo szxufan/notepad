@@ -189,4 +189,49 @@ void main() {
       expect(service.decode(bytes, '不存在的编码'), '文本');
     });
   });
+
+  group('EncodingService 二进制检测', () {
+    test('空内容与纯文本不是二进制', () {
+      expect(EncodingService.isLikelyBinary([]), isFalse);
+      expect(EncodingService.isLikelyBinary(utf8.encode('hello')), isFalse);
+      expect(EncodingService.isLikelyBinary(utf8.encode('你好，世界')), isFalse);
+    });
+
+    test('包含 NUL 字节判定为二进制', () {
+      expect(EncodingService.isLikelyBinary([0x41, 0x00, 0x42]), isTrue);
+      // 压缩包/图片常见的连续高位字节 + NUL
+      expect(
+        EncodingService.isLikelyBinary([0x50, 0x4B, 0x03, 0x04, 0x14, 0x00]),
+        isTrue,
+      );
+    });
+
+    test('带 BOM 的 UTF-16 文本不是二进制（NUL 间隔不误报）', () {
+      // '中文' 的 UTF-16 LE：BOM 后每字符一个 NUL 字节
+      const bytes = [0xFF, 0xFE, 0x2D, 0x4E, 0x87, 0x65, 0x00, 0x0A];
+      expect(EncodingService.isLikelyBinary(bytes), isFalse);
+    });
+
+    test('控制字符占比过高判定为二进制', () {
+      final bytes = List<int>.generate(100, (i) => i < 11 ? 0x01 : 0x41);
+      expect(EncodingService.isLikelyBinary(bytes), isTrue);
+      // 恰好 10% 不超过阈值，不算二进制
+      final borderline =
+          List<int>.generate(100, (i) => i < 10 ? 0x01 : 0x41);
+      expect(EncodingService.isLikelyBinary(borderline), isFalse);
+    });
+
+    test('仅采样开头 8192 字节，之后的 NUL 不影响判断', () {
+      final bytes = List<int>.generate(
+        EncodingService.binarySampleSize + 100,
+        (i) => i < EncodingService.binarySampleSize ? 0x41 : 0x00,
+      );
+      expect(EncodingService.isLikelyBinary(bytes), isFalse);
+    });
+
+    test('常规换行制表符不判定为二进制', () {
+      const bytes = [0x09, 0x0A, 0x0D, 0x41, 0x42, 0x43];
+      expect(EncodingService.isLikelyBinary(bytes), isFalse);
+    });
+  });
 }

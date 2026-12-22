@@ -36,6 +36,17 @@ class FileTooLargeException implements Exception {
   String toString() => '文件过大（$sizeMB MB），超过 $maxMB MB 上限，无法打开';
 }
 
+/// 文件疑似二进制（非文本）时抛出。
+class BinaryFileException implements Exception {
+  const BinaryFileException(this.path);
+
+  /// 文件路径。
+  final String path;
+
+  @override
+  String toString() => '不是文本文件（内容包含二进制数据），无法打开';
+}
+
 /// 文件服务类。
 class FileService {
   FileService({
@@ -80,6 +91,7 @@ class FileService {
   ///
   /// [path] 为文件绝对路径。自动检测文件编码（BOM/UTF-8/GBK/Windows-1252）。
   /// 超过 [maxFileBytes] 抛出 [FileTooLargeException]；
+  /// 内容疑似二进制抛出 [BinaryFileException]；
   /// 超过 [readOnlyThresholdBytes] 的文件标记为只读，且仅加载
   /// [readOnlyPreviewBytes] 大小的开头预览。
   /// 抛出 [FileSystemException] 如果文件不存在或读取失败。
@@ -93,6 +105,10 @@ class FileService {
     final bytes = isReadOnly
         ? _readPreview(file, readOnlyPreviewBytes)
         : file.readAsBytesSync();
+    // 二进制内容（exe/图片/压缩包等）展示出来只是乱码，直接拒绝
+    if (EncodingService.isLikelyBinary(bytes)) {
+      throw BinaryFileException(path);
+    }
     // 预览截断可能切断多字节字符，用截断感知检测 + 容错解码
     final detection = isReadOnly && size > bytes.length
         ? encodingService.detectAndDecodeTruncated(bytes)

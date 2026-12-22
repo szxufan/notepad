@@ -27,6 +27,9 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetUpAppChannel();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  // After the plugins registered, swap the desktop_drop plugin's OLE target
+  // on the view for our own (needs the view window to exist).
+  SetUpDropTarget();
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -41,6 +44,12 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (drop_target_ != nullptr) {
+    drop_target_->Detach();
+    drop_target_->Release();
+    drop_target_ = nullptr;
+  }
+  drop_channel_ = nullptr;
   app_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -89,6 +98,19 @@ void FlutterWindow::SendFilesToDart(const std::vector<std::string>& paths) {
   }
   app_channel_->InvokeMethod(
       "openFiles", std::make_unique<flutter::EncodableValue>(list));
+}
+
+void FlutterWindow::SetUpDropTarget() {
+  drop_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "desktop_drop",
+          &flutter::StandardMethodCodec::GetInstance());
+  drop_target_ = new AppDropTarget(drop_channel_.get(),
+                                   flutter_controller_->view()->GetNativeWindow());
+  // OLE holds its own reference; ours keeps the object alive until OnDestroy.
+  drop_target_->AddRef();
+  AppDropTarget::Attach(flutter_controller_->view()->GetNativeWindow(),
+                        drop_target_);
 }
 
 LRESULT

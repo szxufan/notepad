@@ -16,7 +16,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
-  ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  // Drag and drop requires OleInitialize on this thread (plain
+  // CoInitializeEx is not enough for RegisterDragDrop).
+  ::OleInitialize(nullptr);
 
   std::vector<std::string> command_line_arguments = GetCommandLineArguments();
 
@@ -25,7 +27,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   SingleInstance single_instance;
   if (!single_instance.Acquire() &&
       single_instance.ForwardToFirstInstance(command_line_arguments)) {
-    ::CoUninitialize();
+    ::OleUninitialize();
     return EXIT_SUCCESS;
   }
   // If forwarding fails, continue normal startup rather than silently
@@ -56,6 +58,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::DispatchMessage(&msg);
   }
 
-  ::CoUninitialize();
+  ::OleUninitialize();
   return EXIT_SUCCESS;
 }

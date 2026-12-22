@@ -61,6 +61,29 @@ void main() {
       );
     });
 
+    test('openFile 二进制文件应抛出 BinaryFileException', () {
+      final path = '${tempDir.path}/binary.bin';
+      // zip 头 + NUL 字节的典型二进制内容
+      File(path).writeAsBytesSync([0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x06]);
+
+      expect(
+        () => fileService.openFile(path),
+        throwsA(isA<BinaryFileException>()),
+      );
+    });
+
+    test('openFile 只读预览路径同样拦截二进制', () {
+      final service = FileService(readOnlyThresholdBytes: 10);
+      final path = '${tempDir.path}/big_binary.bin';
+      // 超过只读阈值，走 1MB 预览读取；预览开头即含 NUL
+      File(path).writeAsBytesSync([0x00, 0x01, 0x02, ...List.filled(64, 0x41)]);
+
+      expect(
+        () => service.openFile(path),
+        throwsA(isA<BinaryFileException>()),
+      );
+    });
+
     test('saveFile 应写入磁盘并清除 dirty', () async {
       final path = '${tempDir.path}/save_test.txt';
       File(path).writeAsStringSync('原内容');

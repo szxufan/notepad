@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "app_drop_target.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -38,6 +39,10 @@ class FlutterWindow : public Win32Window {
   // Invokes "openFiles" on the Dart side with |paths|.
   void SendFilesToDart(const std::vector<std::string>& paths);
 
+  // Replaces the desktop_drop plugin's OLE registration on the Flutter view
+  // with our protocol-compatible target (see AppDropTarget).
+  void SetUpDropTarget();
+
   // The project to run.
   flutter::DartProject project_;
 
@@ -46,6 +51,12 @@ class FlutterWindow : public Win32Window {
 
   // Channel for native -> Dart file forwarding.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> app_channel_;
+
+  // Channel the drop target forwards drag events on ("desktop_drop").
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> drop_channel_;
+
+  // Our drop target registered on the Flutter view (AddRef'd by us and OLE).
+  AppDropTarget* drop_target_ = nullptr;
 
   // Whether Dart has registered its handler and is ready to receive files.
   bool dart_ready_ = false;

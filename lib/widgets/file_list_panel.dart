@@ -56,6 +56,12 @@ void openFilePaths(
           SnackBar(content: Text('$path: $e')),
         );
       }
+    } on BinaryFileException catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$path: $e')),
+        );
+      }
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
