@@ -80,6 +80,20 @@ void main() {
     await tester.pump();
   }
 
+  /// 按平台语义把逻辑坐标换算成事件坐标。
+  ///
+  /// desktop_drop 只在 Windows/Android 上除以 devicePixelRatio（原生发
+  /// 物理像素），macOS/Linux 原生发逻辑坐标、Dart 侧不缩放。测试需按
+  /// 宿主平台发对应坐标，否则跨平台必挂（默认逻辑窗口 800x600）。
+  List<double> eventPoint(WidgetTester tester, double x, double y) {
+    final scaleNeeded = Platform.isWindows || Platform.isAndroid;
+    final dpr = tester.view.devicePixelRatio;
+    return [
+      scaleNeeded ? x * dpr : x,
+      scaleNeeded ? y * dpr : y,
+    ];
+  }
+
   testWidgets('拖入文件：悬停遮罩出现，松开后文件被打开', (tester) async {
     final tempDir = Directory.systemTemp.createTempSync('drag_drop_test');
     addTearDown(() => tempDir.deleteSync(recursive: true));
@@ -88,12 +102,12 @@ void main() {
 
     await pumpApp(tester);
 
-    // 原生发送物理像素坐标；测试默认 dpr=3.0，(1200,900) → 逻辑 (400,300)
-    await sendNativeEvent(tester, 'entered', [1200.0, 900.0]);
+    // 逻辑 (400,300) 在 800x600 窗口中心区域
+    await sendNativeEvent(tester, 'entered', eventPoint(tester, 400, 300));
     expect(find.text('松开以打开文件'), findsOneWidget,
         reason: '拖入窗口后应显示悬停遮罩');
 
-    await sendNativeEvent(tester, 'updated', [1200.0, 960.0]);
+    await sendNativeEvent(tester, 'updated', eventPoint(tester, 400, 320));
 
     await sendNativeEvent(tester, 'performOperation', [file.path]);
     await tester.pump(const Duration(milliseconds: 100));
@@ -163,7 +177,7 @@ void main() {
 
     await pumpApp(tester);
 
-    await sendNativeEvent(tester, 'entered', [1200.0, 900.0]);
+    await sendNativeEvent(tester, 'entered', eventPoint(tester, 400, 300));
     await sendNativeEvent(tester, 'performOperation', [file.path]);
     await tester.pump(const Duration(milliseconds: 100));
 
